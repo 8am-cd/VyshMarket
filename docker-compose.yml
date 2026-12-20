@@ -1,0 +1,84 @@
+name: vyshmarket
+x-postgres: &postgres
+  image: postgres:17-alpine
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_USER"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+x-service: &service
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "/app", "-health"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+services:
+  orders-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders_local
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+  payments-db:
+    <<: *postgres
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments_local
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+  rabbit:
+    image: rabbitmq:4-alpine
+    hostname: rabbit
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: market
+      RABBITMQ_DEFAULT_PASS: market_local
+    volumes:
+      - messages:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 25
+  orders:
+    <<: *service
+    build:
+      context: .
+      target: orders
+    environment:
+      DATABASE_URL: postgres://orders:orders_local@orders-db:5432/orders?sslmode=disable
+      AMQP_URL: amqp://market:market_local@rabbit:5672/
+    depends_on:
+      orders-db: {condition: service_healthy}
+      rabbit: {condition: service_started}
+  payments:
+    <<: *service
+    build:
+      context: .
+      target: payments
+    environment:
+      DATABASE_URL: postgres://payments:payments_local@payments-db:5432/payments?sslmode=disable
+      AMQP_URL: amqp://market:market_local@rabbit:5672/
+    depends_on:
+      payments-db: {condition: service_healthy}
+      rabbit: {condition: service_started}
+  gateway:
+    <<: *service
+    build:
+      context: .
+      target: gateway
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      ORDERS_URL: http://orders:8080
+      PAYMENTS_URL: http://payments:8080
+    depends_on:
+      orders: {condition: service_healthy}
+      payments: {condition: service_healthy}
+volumes:
+  orders-data:
+  payments-data:
+  messages:
